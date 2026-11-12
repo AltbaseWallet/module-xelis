@@ -69,19 +69,40 @@ const createRuntime=context=>{
     if(params.maxFeeCoin&&fee>units(params.maxFeeCoin,8))throw new Error('Fee changed; review the current fee')
     return{amountCoin:format(amount,8),feeCoin:format(fee,8),feeSatoshis:safeNumber(fee)}
   }
-  const send=async params=>{
+  const prepare=async params=>{
     const approved=await plan(params)
     if(params.sendMax&&params.amountCoin&&units(params.amountCoin,8)!==units(approved.amountCoin,8))throw new Error('MAX changed; review the current amount')
     const state=current(params.fromAddress)
     const tx=await rpc(state,'build_transaction',{transfers:[{amount:safeNumber(units(approved.amountCoin,8)),asset:ASSET,destination:params.toAddress}],fee:{fixed:approved.feeSatoshis},fee_limit:approved.feeSatoshis,broadcast:false,tx_as_hex:true})
     if(!tx.tx_as_hex||!tx.hash||integer(tx.fee)!==BigInt(approved.feeSatoshis))throw new Error('Xelis transaction does not match the approved fee')
-    // This is the only broadcast path. A timeout must be checked by hash, never retried automatically.
-    const result=await (context.submitTransaction||((hex)=>readRpc(context.nodeUrl+'/json_rpc','submit_transaction',{data:hex})))(tx.tx_as_hex)
-    if(result!==true)throw new Error('Xelis node did not acknowledge the transaction; check its hash before retrying')
+    if(!/^[0-9a-f]{64}$/i.test(tx.hash))throw new Error('Xelis wallet returned an invalid transaction hash')
+    state.prepared={txid:tx.hash,hex:tx.tx_as_hex,approved,at:Date.now()}
     return{txid:tx.hash,...approved}
   }
+  const broadcastPrepared=async({txid})=>{
+    const state=active,prepared=state?.prepared
+    if(!state?.ready||!prepared||prepared.txid!==txid||Date.now()-prepared.at>120000){
+      const error=new Error('Prepared Xelis transaction expired, was already attempted, or the wallet was locked')
+      error.txid=txid;error.uncertain=!(state?.ready&&prepared?.txid===txid);throw error
+    }
+    // Consume before awaiting the relay. A timeout cannot trigger a replay.
+    state.prepared=null
+    try{
+      const result=await (context.submitTransaction||((hex)=>readRpc(context.nodeUrl+'/json_rpc','submit_transaction',{data:hex})))(prepared.hex)
+      if(result!==true)throw new Error('Xelis node did not acknowledge the transaction; check its hash before retrying')
+      return{txid:prepared.txid,...prepared.approved}
+    }catch(error){
+      const failure=new Error(error instanceof Error?error.message:'Xelis submission response unavailable')
+      failure.txid=prepared.txid
+      const status=Number(error?.status)
+      failure.uncertain=!(status>=400&&status<500&&status!==408)
+      throw failure
+    }finally{prepared.hex=''}
+  }
+  // Compatibility for callers predating the durable renderer checkpoint.
+  const send=async params=>broadcastPrepared(await prepare(params))
   const stopActive=async()=>{const previous=active;active=null;if(previous){await stopProcess(previous.child);await previous.starting;await stopProcess(previous.child);previous.auth=''}}
   const close=async()=>{++generation;await stopActive()}
-  return{derive,validate:async({address})=>({valid:keys.validate(address)}),snapshot,status:params=>snapshot({...params,address:active?.address,includeHistory:false}),plan,send,export:async({mnemonic})=>{const d=keys.derive(mnemonic);try{return{secret:d.nativeMnemonic}}finally{d.key.fill(0)}},close}
+  return{derive,validate:async({address})=>({valid:keys.validate(address)}),snapshot,status:params=>snapshot({...params,address:active?.address,includeHistory:false}),plan,prepare,broadcastPrepared,send,export:async({mnemonic})=>{const d=keys.derive(mnemonic);try{return{secret:d.nativeMnemonic}}finally{d.key.fill(0)}},close}
 }
 module.exports={createRuntime,history}

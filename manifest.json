@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 1,
+  "id": "xelis",
+  "name": "Xelis",
+  "ticker": "XEL",
+  "version": "0.1.9",
+  "kind": "privacy",
+  "networkId": "xelis-mainnet",
+  "decimals": 8,
+  "capabilities": [],
+  "runtime": {
+    "type": "legacy"
+  },
+  "nativeRoute": "xelis-sdk",
+  "coin": {
+    "id": "xelis",
+    "name": "Xelis",
+    "ticker": "XEL",
+    "networkId": "xelis-mainnet",
+    "supportsMemo": false,
+    "satsPerCoin": 100000000,
+    "walletEngine": "xelis-local"
+  },
+  "icon": "icon.svg"
+}
