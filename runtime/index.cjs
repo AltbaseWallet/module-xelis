@@ -4,6 +4,7 @@ const keys=require('./keys.cjs')
 const {freePort,waitFor,spawnWithPrivateConfig,readRpc,stopProcess}=require('../../../src/wallet-engines/sdk/process.cjs')
 const {units,format,integer}=require('../../../src/wallet-engines/sdk/planner.cjs')
 const ASSET='0'.repeat(64)
+const STARTUP_TIMEOUT_MS=10*60_000
 const safeNumber=n=>{const value=Number(n);if(!Number.isSafeInteger(value)||value<0)throw new Error('Unsafe Xelis atomic amount');return value}
 const history=(address,rows,height)=>{
   const deltas=[],transactions=[]
@@ -39,11 +40,14 @@ const createRuntime=context=>{
       state.child=await (context.spawnWithPrivateConfig||spawnWithPrivateConfig)(context.binary,config,dir)
       if(active!==state){await stopProcess(state.child);throw new Error('Wallet locked')}
       state.url=`http://127.0.0.1:${port}/json_rpc`;state.auth='Basic '+Buffer.from('altbase:'+password).toString('base64')
-      await waitFor(()=>rpc(state,'get_address',{}),state.child,120000)
-      const address=await rpc(state,'get_address',{})
+      // The wallet builds its decryption table before opening the local RPC port.
+      const address=await waitFor(()=>rpc(state,'get_address',{}),state.child,STARTUP_TIMEOUT_MS)
       if((typeof address==='string'?address:address.address)!==state.address)throw new Error('Xelis local wallet address does not match the restored key')
       state.ready=true
-    })().catch(()=>{state.error='Local Xelis wallet failed to start; reopen the wallet to retry'}).finally(()=>{derived.key.fill(0);derived.password='';derived.nativeMnemonic=''})
+    })().catch(async()=>{
+      await stopProcess(state.child)
+      if(active===state)state.error='Local Xelis wallet failed to start; reopen the wallet to retry'
+    }).finally(()=>{derived.key.fill(0);derived.password='';derived.nativeMnemonic=''})
     return{address:state.address}
   }
   const snapshot=async({address,network,includeHistory=true,historyLimit=50,historyOffset=0})=>{
